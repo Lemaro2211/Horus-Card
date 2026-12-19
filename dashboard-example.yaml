@@ -1,0 +1,18 @@
+# Main card, for every day
+type: custom:horus-card
+device: horus                 # entity prefix: horus -> sensor.horus_*
+title: HORUS living room
+media_player: media_player.horus_music_assistant   # the Music Assistant player
+---
+# Detail card, opens on the radar tab
+type: custom:horus-card
+device: horus
+title: HORUS living room
+view: radar                   # main | sensors | radar
+zones:                        # names and colours only exist here, not in the firmware
+  - name: Sofa
+    color: "#66bb6a"
+  - name: Desk
+    color: "#ff9f43"
+  - name: Door
+    color: "#c792ea"

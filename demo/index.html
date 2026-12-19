@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>HORUS card demo</title>
+<!--
+  Demo without Home Assistant: a fake `hass` object with sample states.
+  Run `npm run build`, then open this file through any local web server, e.g.
+  `npx http-server .` in the repo root and http://localhost:8080/demo/
+  URL parameters: ?theme=light  ?led=listening  ?view=main|sensors|radar  ?lang=de
+-->
+<style>
+  body { margin: 0; padding: 24px; font-family: Roboto, system-ui, sans-serif; display: flex; gap: 24px; flex-wrap: wrap; align-items: flex-start; }
+  body.dark { background: #111; --primary-text-color: #e1e1e1; --secondary-text-color: #a8a8a8; --card-background-color: #1c1c1c;
+    --secondary-background-color: #242424; --divider-color: #2c2c2c; --primary-color: #4ea1ff; color-scheme: dark; }
+  body.light { background: #fafafa; --primary-text-color: #212121; --secondary-text-color: #616161; --card-background-color: #fff;
+    --secondary-background-color: #f2f2f2; --divider-color: #e0e0e0; --primary-color: #03a9f4; color-scheme: light; }
+  .slot { width: 480px; }
+  .slot.wide { width: 560px; }
+</style>
+</head>
+<body>
+<script>
+  // Stand-in for Home Assistant's <ha-card>
+  if (!customElements.get("ha-card")) {
+    customElements.define("ha-card", class extends HTMLElement {
+      constructor() { super(); this.attachShadow({ mode: "open" }).innerHTML = "<style>:host{display:block}</style><slot></slot>"; }
+    });
+  }
+</script>
+<script type="module">
+  import "../dist/horus-card.js";
+
+  const q = new URLSearchParams(location.search);
+  const theme = q.get("theme") || "dark";
+  const led = q.get("led") || "listening";
+  const lang = q.get("lang") || "de";
+  document.body.className = theme;
+
+  const now = Date.now();
+  const iso = (ms) => new Date(ms).toISOString();
+  const ent = (entity_id, state, attributes = {}) =>
+    ({ entity_id, state: String(state), attributes, last_changed: iso(now - 12000), last_updated: iso(now - 12000) });
+  const colors = { listening: "#0066ff", thinking: "#0066ff", replying: "#00ff99", muted: "#ff0000", timer: "#ff7300",
+    notification: "#ff3d7f", lamp: "#ffa64d", error: "#ff0000", no_connection: "#ff7300", volume: "#00b0ff" };
+
+  const states = {};
+  const add = (...e) => e.forEach((x) => (states[x.entity_id] = x));
+  add(
+    ent("sensor.horus_temperature", 21.4, { unit_of_measurement: "°C" }),
+    ent("sensor.horus_humidity", 48, { unit_of_measurement: "%" }),
+    ent("sensor.horus_pressure", 1013.2),
+    ent("sensor.horus_co2", 920),
+    ent("sensor.horus_voc_index", 112),
+    ent("sensor.horus_nox_index", 1),
+    ent("sensor.horus_illuminance", 180),
+    ent("sensor.horus_presence_target_count", 2),
+    ent("binary_sensor.horus_presence", "on"),
+    ent("binary_sensor.horus_microphone_muted", led === "muted" ? "on" : "off"),
+    ent("sensor.horus_led_state", led),
+    ent("sensor.horus_led_color", colors[led] || ""),
+    ent("light.horus_led_ring", "on", { effect: "Listening" }),
+    ent("select.horus_led_effect", "Color fade", { options: ["Off", "Solid", "Color fade", "Breathing"] }),
+    ent("select.horus_radar_zone_mode", "Filter", { options: ["Disabled", "Filter", "Exclude"] }),
+    ent("switch.horus_night_mode", "off"),
+    ent("event.horus_knock", iso(now - 3 * 60000), { event_type: "double" }),
+    ent("sensor.horus_target_1_x", -1200), ent("sensor.horus_target_1_y", 3400), ent("sensor.horus_target_1_distance", 3605),
+    ent("sensor.horus_target_2_x", 2240), ent("sensor.horus_target_2_y", 2900), ent("sensor.horus_target_2_distance", 3664),
+    ent("sensor.horus_target_3_x", 0), ent("sensor.horus_target_3_y", 0), ent("sensor.horus_target_3_distance", 0),
+    ent("sensor.horus_zone_1_people", 1), ent("sensor.horus_zone_2_people", 1), ent("sensor.horus_zone_3_people", 0),
+    ent("media_player.horus_music_assistant", "playing", {
+      friendly_name: "Music Assistant", source: "Line-out", media_title: "[Song title]", media_artist: "[Artist]",
+      media_album_name: "[Album]", media_duration: 221, media_position: 84, media_position_updated_at: iso(now), volume_level: 0.62,
+    }),
+  );
+  const zones = { 1: [-3000, 2800, -1000, 4200], 2: [1100, 2100, 3400, 3700], 3: [-800, 600, 800, 1600] };
+  for (const [n, v] of Object.entries(zones))
+    ["x1", "y1", "x2", "y2"].forEach((k, i) => add(ent(`number.horus_zone_${n}_${k}`, v[i], { min: -4860, max: 4860 })));
+
+  // 24 h of fake history in Home Assistant's compressed format
+  function history(ids) {
+    const out = {};
+    const start = now - 864e5;
+    const series = (f, step = 600e3) => { const l = []; for (let t = start; t <= now; t += step) l.push({ s: String(f(t)), lu: t / 1000 }); return l; };
+    const ph = (t) => ((t - start) / 864e5) * 2 * Math.PI;
+    const map = {
+      "sensor.horus_temperature": series((t) => (21 + 1.2 * Math.sin(ph(t) - 1)).toFixed(1)),
+      "sensor.horus_humidity": series((t) => Math.round(48 + 6 * Math.cos(ph(t)))),
+      "sensor.horus_co2": series((t) => Math.round(650 + 300 * Math.max(0, Math.sin(ph(t) - 0.6)) + (t > now - 2 * 36e5 ? 250 : 0))),
+      "sensor.horus_voc_index": series((t) => Math.round(100 + 25 * Math.sin(ph(t) * 2))),
+      "sensor.horus_illuminance": series((t) => { const h = new Date(t).getHours(); return h >= 7 && h < 21 ? Math.round(30 + 500 * Math.sin(((h - 7) / 14) * Math.PI)) : 2; }),
+      "binary_sensor.horus_presence": [
+        { s: "off", lu: start / 1000 }, { s: "on", lu: (now - 20 * 36e5) / 1000 }, { s: "off", lu: (now - 17 * 36e5) / 1000 },
+        { s: "on", lu: (now - 9 * 36e5) / 1000 }, { s: "off", lu: (now - 6 * 36e5) / 1000 }, { s: "on", lu: (now - 3 * 36e5) / 1000 },
+      ],
+      "event.horus_knock": [now - 8 * 36e5, now - 2 * 36e5, now - 180e3].map((t) => ({ s: iso(t), lu: t / 1000 })),
+    };
+    ids.forEach((id) => map[id] && (out[id] = map[id]));
+    return out;
+  }
+
+  window.serviceCalls = [];
+  const hass = {
+    states, language: lang, locale: { language: lang }, themes: { darkMode: theme === "dark" },
+    callService: async (domain, service, data) => {
+      window.serviceCalls.push({ domain, service, data });
+      if (domain === "number" && service === "set_value") {
+        const s = states[data.entity_id];
+        states[data.entity_id] = { ...s, state: String(data.value) };
+        setTimeout(() => cards.forEach((c) => (c.hass = { ...hass, states: { ...states } })), 300);
+      }
+    },
+    callWS: async (msg) => (msg.type === "history/history_during_period" ? history(msg.entity_ids) : {}),
+  };
+  window.hass = hass;
+
+  const views = (q.get("view") || "main,sensors,radar").split(",");
+  const cards = views.map((view) => {
+    const slot = document.createElement("div");
+    slot.className = "slot" + (view === "main" ? "" : " wide");
+    const card = document.createElement("horus-card");
+    card.setConfig({ type: "custom:horus-card", device: "horus", title: "HORUS Wohnzimmer", view,
+      media_player: "media_player.horus_music_assistant",
+      zones: [{ name: "Sofa" }, { name: "Schreibtisch" }, { name: "Tür" }] });
+    card.hass = hass;
+    slot.appendChild(card);
+    document.body.appendChild(slot);
+    return card;
+  });
+  window.cards = cards;
+</script>
+</body>
+</html>
