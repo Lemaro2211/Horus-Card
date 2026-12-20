@@ -554,6 +554,16 @@ export const styles = css`
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 8px;
   }
+  .mono {
+    font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  }
+  textarea.yaml {
+    font-size: 12px;
+    line-height: 1.45;
+    resize: vertical;
+    white-space: pre;
+    overflow: auto;
+  }
   .sr {
     position: absolute;
     width: 1px;

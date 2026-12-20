@@ -15,6 +15,8 @@ input_boolean:
     name: "HORUS test presence"
   horus_test_night_mode:
     name: "HORUS test night mode"
+  horus_test_ir_learn_mode:
+    name: "HORUS test IR learn mode"
 
 # What the LED ring shows. The real firmware publishes this as
 # sensor.horus_led_state (and the colour as sensor.horus_led_color).
@@ -38,6 +40,10 @@ input_select:
     initial: idle
 
 input_text:
+  horus_test_last_ir_code:
+    name: "HORUS test last IR code"
+    initial: "NEC addr=0x0004 cmd=0x0008"
+    max: 255
   horus_test_notification_color:
     name: "HORUS test notification colour"
     initial: "#ff3d7f"
@@ -52,6 +58,10 @@ template:
         state: >-
           {{ 'muted' if is_state('input_boolean.horus_test_microphone_muted', 'on')
              else states('input_select.horus_test_led_state') }}
+      - name: "horus last ir code"
+        unique_id: horus_test_last_ir_code
+        icon: mdi:remote
+        state: "{{ states('input_text.horus_test_last_ir_code') }}"
       - name: "horus led color"
         unique_id: horus_test_led_color
         icon: mdi:palette
@@ -304,3 +314,8 @@ template:
         state: "{{ is_state('input_boolean.horus_test_night_mode','on') }}"
         turn_on: { action: input_boolean.turn_on, target: { entity_id: input_boolean.horus_test_night_mode } }
         turn_off: { action: input_boolean.turn_off, target: { entity_id: input_boolean.horus_test_night_mode } }
+      - name: "horus ir learn mode"
+        unique_id: horus_test_ir_learn_mode
+        state: "{{ is_state('input_boolean.horus_test_ir_learn_mode','on') }}"
+        turn_on: { action: input_boolean.turn_on, target: { entity_id: input_boolean.horus_test_ir_learn_mode } }
+        turn_off: { action: input_boolean.turn_off, target: { entity_id: input_boolean.horus_test_ir_learn_mode } }

@@ -70,6 +70,27 @@ const en = {
   no_zone: "No zone selected. Tap a zone, or add one with “+ Zone”.",
   target: "Target {n}",
   zone_mode: "Zone mode",
+  // IR
+  tab_ir: "IR",
+  ir_learn: "Learn IR code",
+  ir_learn_stop: "Stop learning",
+  ir_learn_hint: "Point the remote at HORUS and press a button once",
+  ir_last: "Last IR code",
+  ir_name: "Name of the button in Home Assistant",
+  ir_name_placeholder: "e.g. TV power",
+  ir_send_test: "Send test",
+  ir_create: "Create config",
+  ir_copy: "Copy",
+  ir_copied: "Copied",
+  ir_copy_manual: "Select the text and copy it by hand",
+  ir_sent: "Sent",
+  ir_send_failed: "Sending failed:",
+  ir_paste_hint: "Paste this under button: in horus.yaml, then install the firmware. HORUS then has a button that sends the code.",
+  ir_raw_hint: "Raw code with {n} timings: no known protocol, so the block contains the whole signal. It's long, but works the same. Carrier assumed 38 kHz.",
+  ir_raw_need_event:
+    "Raw code: the timings only arrive with the event. Enable “Allow the device to perform Home Assistant actions” in the ESPHome device options and learn it again.",
+  ir_raw_admin: "Raw code: the timings only arrive with the event, which needs an admin user in Home Assistant.",
+  ir_no_firmware: "This HORUS firmware has no IR learn mode yet. Update the firmware from Project-HORUS.",
 };
 
 const de: typeof en = {
@@ -137,6 +158,26 @@ const de: typeof en = {
   no_zone: "Keine Zone gewählt. Zone antippen oder mit „+ Zone“ anlegen.",
   target: "Ziel {n}",
   zone_mode: "Zonenmodus",
+  tab_ir: "IR",
+  ir_learn: "IR-Code lernen",
+  ir_learn_stop: "Lernen beenden",
+  ir_learn_hint: "Fernbedienung auf HORUS richten und eine Taste einmal drücken",
+  ir_last: "Letzter IR-Code",
+  ir_name: "Name des Buttons in Home Assistant",
+  ir_name_placeholder: "z. B. TV an/aus",
+  ir_send_test: "Test senden",
+  ir_create: "Config erstellen",
+  ir_copy: "Kopieren",
+  ir_copied: "Kopiert",
+  ir_copy_manual: "Text markieren und von Hand kopieren",
+  ir_sent: "Gesendet",
+  ir_send_failed: "Senden fehlgeschlagen:",
+  ir_paste_hint: "Unter button: in horus.yaml einfügen und die Firmware installieren. Dann hat HORUS einen Button, der den Code sendet.",
+  ir_raw_hint: "Raw-Code mit {n} Zeiten: kein bekanntes Protokoll, deshalb enthält der Block das ganze Signal. Er ist lang, funktioniert aber genauso. Trägerfrequenz 38 kHz angenommen.",
+  ir_raw_need_event:
+    "Raw-Code: die Zeiten kommen nur mit dem Event. In den ESPHome-Geräteoptionen „Dem Gerät erlauben, Home-Assistant-Aktionen auszuführen“ aktivieren und neu lernen.",
+  ir_raw_admin: "Raw-Code: die Zeiten kommen nur mit dem Event, und das braucht einen Admin-Benutzer in Home Assistant.",
+  ir_no_firmware: "Diese HORUS-Firmware hat noch keinen IR-Lernmodus. Firmware aus Project-HORUS aktualisieren.",
 };
 
 export type TextKey = keyof typeof en;

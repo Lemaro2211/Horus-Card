@@ -22,8 +22,9 @@ import {
   type Scale,
 } from "./charts";
 import type { HassEntity, HomeAssistant, HorusCardConfig, LedState } from "./types";
+import { buildYaml, codeFromEvent, codeFromSummary, isComplete, sendCall, type IrCode } from "./ir";
 
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 
 // ---- radar geometry (SVG units). LD2450: ±60°, 6 m. ----
 const RADAR_W = 520;
@@ -146,7 +147,7 @@ interface Drag {
   orig: Zone;
 }
 
-type Tab = "sensors" | "radar";
+type Tab = "sensors" | "radar" | "ir";
 
 export class HorusCard extends LitElement {
   static override styles = styles;
@@ -162,6 +163,10 @@ export class HorusCard extends LitElement {
     _history: { state: true },
     _historyError: { state: true },
     _tick: { state: true },
+    _irEvent: { state: true },
+    _irName: { state: true },
+    _irYaml: { state: true },
+    _irNote: { state: true },
   };
 
   hass?: HomeAssistant;
@@ -178,6 +183,14 @@ export class HorusCard extends LitElement {
   private _historyLoading = false;
   private _tick = 0;
   private _timer?: number;
+  // IR learning
+  private _irEvent: IrCode | null = null;
+  private _irName = "";
+  private _irYaml = "";
+  private _irNote = "";
+  private _irUnsub?: Promise<() => void>;
+  private _irSubscribed = false;
+  private _irEventsFailed = false;
 
   // ------------------------------------------------------------------ setup
   setConfig(config: HorusCardConfig): void {
@@ -185,6 +198,7 @@ export class HorusCard extends LitElement {
     this._config = { device: "horus", view: "main", show_media: true, co2_warning: 1000, zones: [], ...config };
     if (this._config.view === "radar") this._tab = "radar";
     if (this._config.view === "sensors") this._tab = "sensors";
+    if (this._config.view === "ir") this._tab = "ir";
   }
 
   static getStubConfig(): Partial<HorusCardConfig> {
@@ -208,6 +222,9 @@ export class HorusCard extends LitElement {
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     window.clearInterval(this._timer);
+    this._irUnsub?.then((unsub) => unsub()).catch(() => undefined);
+    this._irUnsub = undefined;
+    this._irSubscribed = false;
   }
 
   protected override shouldUpdate(changed: PropertyValues): boolean {
@@ -221,6 +238,7 @@ export class HorusCard extends LitElement {
 
   protected override updated(): void {
     if (this._view() === "sensors") this._maybeLoadHistory();
+    if (this._view() === "ir") this._subscribeIr();
   }
 
   // --------------------------------------------------------------- helpers
@@ -525,8 +543,12 @@ export class HorusCard extends LitElement {
           @click=${() => (this._tab = "sensors")}>${this._t("tab_sensors")}</button>
         <button role="tab" aria-selected=${tab === "radar"} class=${tab === "radar" ? "on" : ""}
           @click=${() => (this._tab = "radar")}>${this._t("tab_radar")}</button>
+        ${this._config.show_ir !== false
+          ? html`<button role="tab" aria-selected=${tab === "ir"} class=${tab === "ir" ? "on" : ""}
+              @click=${() => (this._tab = "ir")}>${this._t("tab_ir")}</button>`
+          : nothing}
       </div>
-      ${tab === "sensors" ? this._renderSensors() : this._renderRadar()}
+      ${tab === "sensors" ? this._renderSensors() : tab === "radar" ? this._renderRadar() : this._renderIr()}
     `;
   }
 
@@ -706,6 +728,142 @@ export class HorusCard extends LitElement {
         )}
         ${this._axis(h)}
       </div>
+    `;
+  }
+
+  // ---- IR tab ----
+  private _irDevice(): string {
+    return this._config.esphome_name || this._config.device!;
+  }
+
+  /** Listen for esphome.horus_ir_received. Needs an admin user; otherwise the text sensor is used. */
+  private _subscribeIr() {
+    if (this._irSubscribed || !this.hass?.connection) return;
+    this._irSubscribed = true;
+    this._irUnsub = this.hass.connection.subscribeEvents((ev) => {
+      if (ev.data.device && ev.data.device !== this._irDevice()) return;
+      const code = codeFromEvent(ev.data, Date.parse(ev.time_fired) || Date.now());
+      if (code) {
+        this._irEvent = code;
+        this._irYaml = "";
+        this._irNote = "";
+      }
+    }, "esphome.horus_ir_received"); // fixed name in the firmware; several devices are told apart by data.device
+    this._irUnsub.catch((e) => {
+      console.warn("horus-card: can't subscribe to IR events, using the text sensor", e);
+      this._irEventsFailed = true;
+      this.requestUpdate();
+    });
+  }
+
+  /** Newest code: from the event, or parsed from "Last IR code" */
+  private _irCode(): IrCode | null {
+    const sensor = this._st(this._id("sensor", "last_ir_code"));
+    let fromSensor: IrCode | null = null;
+    if (sensor && sensor.state && !["unknown", "unavailable", ""].includes(sensor.state)) {
+      fromSensor = codeFromSummary(sensor.state, Date.parse(sensor.last_changed));
+    }
+    const ev = this._irEvent;
+    if (ev && (!fromSensor || ev.summary === fromSensor.summary || ev.time >= fromSensor.time - 2000)) return ev;
+    return fromSensor;
+  }
+
+  private async _irToggleLearn() {
+    const sw = this._id("switch", "ir_learn_mode");
+    await this.hass!.callService("switch", this._st(sw)?.state === "on" ? "turn_off" : "turn_on", { entity_id: sw });
+  }
+
+  private async _irSend(c: IrCode) {
+    const call = sendCall(c);
+    try {
+      await this.hass!.callService("esphome", `${this._irDevice()}_${call.service}`, call.data);
+      this._irNote = this._t("ir_sent");
+    } catch (e) {
+      this._irNote = `${this._t("ir_send_failed")} ${(e as Error)?.message || ""}`;
+    }
+  }
+
+  private async _irCopy() {
+    const text = this._irYaml;
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    } catch {
+      // Clipboard API needs HTTPS; fall back to selecting the text area
+      const ta = this.renderRoot.querySelector("textarea.yaml") as HTMLTextAreaElement | null;
+      if (ta) {
+        ta.focus();
+        ta.select();
+        try {
+          ok = document.execCommand("copy");
+        } catch {
+          ok = false;
+        }
+      }
+    }
+    this._irNote = ok ? this._t("ir_copied") : this._t("ir_copy_manual");
+  }
+
+  private _renderIr() {
+    const learn = this._st(this._id("switch", "ir_learn_mode"));
+    const learning = learn?.state === "on";
+    const code = this._irCode();
+    const complete = code ? isComplete(code) : false;
+    const rawWithoutTimings = code?.protocol === "raw" && !complete;
+    if (!learn && !this._st(this._id("sensor", "last_ir_code"))) {
+      return html`<div class="lbl">${this._t("ir_no_firmware")}</div>`;
+    }
+    return html`
+      <div class="row wrap">
+        <button class="btn ${learning ? "on" : ""}" ?disabled=${!learn} @click=${this._irToggleLearn}>
+          ${learning ? this._t("ir_learn_stop") : this._t("ir_learn")}
+        </button>
+        <div class="hint">${learning ? this._t("ir_learn_hint") : ""}</div>
+      </div>
+      <div class="tile">
+        <div class="lbl">${this._t("ir_last")}</div>
+        <div class="val mono">${code ? code.summary : "—"}</div>
+        ${code
+          ? html`<div class="small">${code.protocol.toUpperCase()} · ${relativeTime(this._lang, code.time)}</div>`
+          : nothing}
+      </div>
+      ${code?.protocol === "raw" && complete
+        ? html`<div class="small">${this._t("ir_raw_hint", { n: code.raw!.length })}</div>`
+        : nothing}
+      ${rawWithoutTimings
+        ? html`<div class="small warn">
+            ${this._irEventsFailed ? this._t("ir_raw_admin") : this._t("ir_raw_need_event")}
+          </div>`
+        : nothing}
+      ${code
+        ? html`
+            <label class="lbl" for="irname">${this._t("ir_name")}</label>
+            <input id="irname" class="field" type="text" placeholder=${this._t("ir_name_placeholder")}
+              .value=${this._irName}
+              @input=${(e: Event) => {
+                this._irName = (e.target as HTMLInputElement).value;
+                if (this._irYaml) this._irYaml = buildYaml(code, this._irName);
+              }} />
+            <div class="row wrap">
+              <button class="btn" ?disabled=${!complete} @click=${() => this._irSend(code)}>${this._t("ir_send_test")}</button>
+              <button class="btn on" ?disabled=${!complete}
+                @click=${() => {
+                  this._irYaml = buildYaml(code, this._irName);
+                  this._irNote = "";
+                }}>${this._t("ir_create")}</button>
+              <div class="hint">${this._irNote}</div>
+            </div>
+          `
+        : nothing}
+      ${this._irYaml
+        ? html`
+            <div class="small">${this._t("ir_paste_hint")}</div>
+            <textarea class="field yaml mono" readonly rows=${Math.min(18, this._irYaml.split("\n").length)}
+              .value=${this._irYaml}></textarea>
+            <div class="row"><button class="btn" @click=${this._irCopy}>${this._t("ir_copy")}</button></div>
+          `
+        : nothing}
     `;
   }
 
@@ -1007,7 +1165,7 @@ if (!window.customCards.some((c) => c.type === "horus-card")) {
     name: "HORUS Card",
     description: "HORUS voice satellite: LED status, sensors, media and radar zones",
     preview: true,
-    documentationURL: "https://github.com/Lemaro2211/horus-card",
+    documentationURL: "https://github.com/Lemaro2211/Horus-Card",
   });
 }
 

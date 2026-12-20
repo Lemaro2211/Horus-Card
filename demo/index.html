@@ -63,6 +63,8 @@
     ent("select.horus_led_effect", "Color fade", { options: ["Off", "Solid", "Color fade", "Breathing"] }),
     ent("select.horus_radar_zone_mode", "Filter", { options: ["Disabled", "Filter", "Exclude"] }),
     ent("switch.horus_night_mode", "off"),
+    ent("switch.horus_ir_learn_mode", "off"),
+    ent("sensor.horus_last_ir_code", "NEC addr=0x0004 cmd=0x0008"),
     ent("event.horus_knock", iso(now - 3 * 60000), { event_type: "double" }),
     ent("sensor.horus_target_1_x", -1200), ent("sensor.horus_target_1_y", 3400), ent("sensor.horus_target_1_distance", 3605),
     ent("sensor.horus_target_2_x", 2240), ent("sensor.horus_target_2_y", 2900), ent("sensor.horus_target_2_distance", 3664),
@@ -100,16 +102,27 @@
   }
 
   window.serviceCalls = [];
+  // Fake event bus for esphome.horus_ir_received: window.fireIr({protocol: "nec", ...})
+  const listeners = [];
+  window.fireIr = (data) => listeners.forEach((l) => l.type === "esphome.horus_ir_received" &&
+    l.cb({ data: { device: "horus", carrier_frequency: "38000", ...data }, time_fired: new Date().toISOString() }));
   const hass = {
     states, language: lang, locale: { language: lang }, themes: { darkMode: theme === "dark" },
     callService: async (domain, service, data) => {
       window.serviceCalls.push({ domain, service, data });
+      if (domain === "switch") {
+        const s = states[data.entity_id];
+        states[data.entity_id] = { ...s, state: service === "turn_on" ? "on" : "off" };
+        setTimeout(() => cards.forEach((c) => (c.hass = { ...hass, states: { ...states } })), 100);
+      }
       if (domain === "number" && service === "set_value") {
         const s = states[data.entity_id];
         states[data.entity_id] = { ...s, state: String(data.value) };
         setTimeout(() => cards.forEach((c) => (c.hass = { ...hass, states: { ...states } })), 300);
       }
     },
+    connection: { subscribeEvents: async (cb, type) => { const l = { cb, type }; listeners.push(l);
+      return () => listeners.splice(listeners.indexOf(l), 1); } },
     callWS: async (msg) => (msg.type === "history/history_during_period" ? history(msg.entity_ids) : {}),
   };
   window.hass = hass;

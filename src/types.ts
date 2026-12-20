@@ -15,6 +15,12 @@ export interface HomeAssistant {
   themes?: { darkMode?: boolean };
   callService(domain: string, service: string, data?: Record<string, unknown>): Promise<unknown>;
   callWS<T>(msg: Record<string, unknown>): Promise<T>;
+  connection?: {
+    subscribeEvents(
+      callback: (ev: { data: Record<string, string>; time_fired: string }) => void,
+      eventType: string,
+    ): Promise<() => void>;
+  };
 }
 
 export interface ZoneConfig {
@@ -28,7 +34,7 @@ export interface HorusCardConfig {
   device?: string;
   title?: string;
   /** main | sensors | radar */
-  view?: "main" | "sensors" | "radar";
+  view?: "main" | "sensors" | "radar" | "ir";
   /** Media player for the media section, e.g. the Music Assistant player */
   media_player?: string;
   /** Hide the media section on the main card */
@@ -39,6 +45,10 @@ export interface HorusCardConfig {
   zones?: ZoneConfig[];
   /** Mirror the radar left/right, if the radar is mounted the other way round */
   mirror_x?: boolean;
+  /** ESPHome device name for the IR actions (esphome.<name>_send_ir_nec), default: device */
+  esphome_name?: string;
+  /** Hide the IR tab */
+  show_ir?: boolean;
   /** CO2 level from which the value is shown as a warning (ppm) */
   co2_warning?: number;
 }
