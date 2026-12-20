@@ -64,13 +64,26 @@ function icon(path: string, size = 20, cls = "icon"): TemplateResult {
   </svg>`;
 }
 
-/** The HORUS eye, as in the design */
-function eye(size: number): TemplateResult {
-  return html`<svg width=${size} height=${size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
-    stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-    <path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"></path>
-    <circle cx="12" cy="12" r="3.2"></circle>
-    <path d="M12 18.5v3M8.5 18l-1.5 2.5"></path>
+/** The official HORUS logo (images/horus-logo.svg) in the current text colour, without its background */
+function logo(size: number): TemplateResult {
+  const bars = [
+    [31.0, 76.5, 78.5], [34.8, 75.8, 79.2], [38.6, 76.2, 78.8], [42.4, 74.8, 80.2], [46.2, 75.8, 79.2], [50.0, 74.0, 81.0],
+    [53.8, 75.5, 79.5], [57.6, 74.8, 80.2], [61.4, 76.2, 78.8], [65.2, 75.8, 79.2], [69.0, 76.5, 78.5],
+  ];
+  return html`<svg width=${size} height=${size} viewBox="0 0 100 100" fill="none" stroke="currentColor"
+    stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+    <polygon points="97,50 73.5,90.7 26.5,90.7 3,50 26.5,9.3 73.5,9.3" stroke-width="2.4"></polygon>
+    <polygon points="91,50 70.5,85.51 29.5,85.51 9,50 29.5,14.49 70.5,14.49" stroke-width="1.3"></polygon>
+    <g transform="translate(50 43) scale(.66) translate(-50 -50)">
+      <path d="M8 54 Q50 14 92 54 Q50 84 8 54Z" stroke-width="3.2"></path>
+      <path d="M16 36 Q50 6 84 36" stroke-width="4.2"></path>
+      <circle cx="50" cy="52" r="13" stroke-width="3"></circle>
+      <path d="M50 52 L52.26 39.2 A13 13 0 0 1 62.8 49.74Z" fill="currentColor" stroke="none"></path>
+      <circle cx="50" cy="52" r="3" fill="currentColor" stroke="none"></circle>
+      <path d="M42 70 V90" stroke-width="3.2"></path>
+      <path d="M62 70 Q74 94 90 82 Q96 76 90 70" stroke-width="3.2"></path>
+    </g>
+    ${bars.map(([x, y1, y2]) => svg`<path d="M${x} ${y1}V${y2}" stroke-width="2"></path>`)}
   </svg>`;
 }
 
@@ -351,7 +364,7 @@ export class HorusCard extends LitElement {
     const muted = this._st(this._id("binary_sensor", "microphone_muted"))?.state === "on";
     return html`
       <div class="head">
-        <div class="eye ${big ? "" : "small"}">${eye(big ? 34 : 24)}</div>
+        <div class="eye ${big ? "" : "small"}">${logo(big ? 52 : 36)}</div>
         <div class="grow">
           <div class="title">${this._config.title || "HORUS"}</div>
           ${big ? html`<div class="status">${led.label}</div>` : nothing}

@@ -126,8 +126,6 @@ export const styles = css`
     flex: none;
     width: 52px;
     height: 52px;
-    border-radius: 50%;
-    background: var(--hc-tile);
     display: grid;
     place-items: center;
     color: var(--hc-eye, var(--hc-accent));

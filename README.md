@@ -1,3 +1,5 @@
+<img src="images/horus-logo.svg" width="120" alt="HORUS logo" align="right">
+
 # HORUS Card
 
 A Home Assistant dashboard card for [HORUS](https://github.com/Lemaro2211/Project-HORUS), the open voice satellite. It shows what the LED ring is doing, the room's sensors and the music, and lets you draw the radar zones with your finger.
