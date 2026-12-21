@@ -20,6 +20,22 @@ input_boolean:
 
 # What the LED ring shows. The real firmware publishes this as
 # sensor.horus_led_state (and the colour as sensor.horus_led_color).
+# CO2 and VOC values for the air quality indicator (good / ventilate soon / now)
+input_number:
+  horus_test_co2:
+    name: "HORUS test CO2"
+    min: 400
+    max: 2500
+    step: 50
+    initial: 900
+    unit_of_measurement: "ppm"
+  horus_test_voc:
+    name: "HORUS test VOC index"
+    min: 1
+    max: 500
+    step: 10
+    initial: 100
+
 input_select:
   horus_test_led_state:
     name: "HORUS test LED state"
@@ -92,13 +108,13 @@ template:
         state_class: measurement
       - name: "horus co2"
         unique_id: horus_test_co2
-        state: "{{ 600 + (now().minute * 10) }}"
+        state: "{{ states('input_number.horus_test_co2') | int(900) }}"
         unit_of_measurement: "ppm"
         device_class: carbon_dioxide
         state_class: measurement
       - name: "horus voc index"
         unique_id: horus_test_voc_index
-        state: "{{ 100 + now().minute % 40 }}"
+        state: "{{ states('input_number.horus_test_voc') | int(100) }}"
         state_class: measurement
       - name: "horus nox index"
         unique_id: horus_test_nox_index
@@ -126,31 +142,11 @@ template:
         unique_id: horus_test_zone_3_people
         state: "{{ 1 if is_state('input_boolean.horus_test_presence','on') and 3 < 3 else 0 }}"
         state_class: measurement
-      - name: "horus target 1 x"
-        unique_id: horus_test_target_1_x
-        state: "{{ -1200 if is_state('input_boolean.horus_test_presence','on') else 0 }}"
-        unit_of_measurement: "mm"
-        state_class: measurement
-      - name: "horus target 1 y"
-        unique_id: horus_test_target_1_y
-        state: "{{ 3400 if is_state('input_boolean.horus_test_presence','on') else 0 }}"
-        unit_of_measurement: "mm"
-        state_class: measurement
       - name: "horus target 1 distance"
         unique_id: horus_test_target_1_distance
         state: "{{ 3605 if is_state('input_boolean.horus_test_presence','on') else 0 }}"
         unit_of_measurement: "mm"
         device_class: distance
-        state_class: measurement
-      - name: "horus target 2 x"
-        unique_id: horus_test_target_2_x
-        state: "{{ 1300 if is_state('input_boolean.horus_test_presence','on') else 0 }}"
-        unit_of_measurement: "mm"
-        state_class: measurement
-      - name: "horus target 2 y"
-        unique_id: horus_test_target_2_y
-        state: "{{ 2600 if is_state('input_boolean.horus_test_presence','on') else 0 }}"
-        unit_of_measurement: "mm"
         state_class: measurement
       - name: "horus target 2 distance"
         unique_id: horus_test_target_2_distance
@@ -294,11 +290,55 @@ template:
         state: "1600"
         set_value: []
 
+      # LED tab
+      - name: "horus solid color"
+        unique_id: horus_test_solid_color
+        min: 0
+        max: 255
+        step: 1
+        optimistic: true
+        state: "20"
+        set_value: []
+      - name: "horus solid saturation"
+        unique_id: horus_test_solid_saturation
+        min: 0
+        max: 255
+        step: 1
+        optimistic: true
+        state: "255"
+        set_value: []
+      - name: "horus volume color"
+        unique_id: horus_test_volume_color
+        min: 0
+        max: 255
+        step: 1
+        optimistic: true
+        state: "160"
+        set_value: []
+      - name: "horus led effect brightness"
+        unique_id: horus_test_led_effect_brightness
+        min: 5
+        max: 100
+        step: 5
+        unit_of_measurement: "%"
+        optimistic: true
+        state: "50"
+        set_value: []
+      - name: "horus night brightness"
+        unique_id: horus_test_night_brightness
+        min: 0
+        max: 100
+        step: 1
+        unit_of_measurement: "%"
+        optimistic: true
+        state: "10"
+        set_value: []
+
   - select:
       - name: "horus led effect"
         unique_id: horus_test_led_effect
         optimistic: true
-        options: "{{ ['Solid','Color fade','Breathing','Rotating gradient','Level meter','Spectrum','WLED'] }}"
+        options: "{{ ['Off','Solid','Color fade','Breathing','Rotating gradient','Level meter','Spectrum','WLED'] }}"
         state: "Color fade"
         select_option: []
       - name: "horus radar zone mode"
@@ -319,3 +359,58 @@ template:
         state: "{{ is_state('input_boolean.horus_test_ir_learn_mode','on') }}"
         turn_on: { action: input_boolean.turn_on, target: { entity_id: input_boolean.horus_test_ir_learn_mode } }
         turn_off: { action: input_boolean.turn_off, target: { entity_id: input_boolean.horus_test_ir_learn_mode } }
+      - name: "horus auto brightness"
+        unique_id: horus_test_auto_brightness
+        optimistic: true
+        turn_on: []
+        turn_off: []
+      - name: "horus auto night mode"
+        unique_id: horus_test_auto_night_mode
+        optimistic: true
+        turn_on: []
+        turn_off: []
+      - name: "horus idle leds only when someone is here"
+        unique_id: horus_test_idle_leds_only_when_someone_is_here
+        optimistic: true
+        turn_on: []
+        turn_off: []
+      - name: "horus idle effects in night mode"
+        unique_id: horus_test_idle_effects_in_night_mode
+        optimistic: true
+        turn_on: []
+        turn_off: []
+
+  # Moving targets: while presence is on, person 1 sits around the sofa and
+  # person 2 at the desk, with a new position every 10 s. Without presence
+  # they are unknown, like on the real radar. This builds up recorder history,
+  # so the radar heatmap has something to show after a while.
+  - triggers:
+      - trigger: time_pattern
+        seconds: "/10"
+      - trigger: state
+        entity_id: input_boolean.horus_test_presence
+    sensor:
+      - name: "horus target 1 x"
+        unique_id: horus_test_target_1_x
+        unit_of_measurement: "mm"
+        state_class: measurement
+        state: >-
+          {{ (-1800 + range(-400, 400) | random) if is_state('input_boolean.horus_test_presence', 'on') else none }}
+      - name: "horus target 1 y"
+        unique_id: horus_test_target_1_y
+        unit_of_measurement: "mm"
+        state_class: measurement
+        state: >-
+          {{ (3500 + range(-300, 300) | random) if is_state('input_boolean.horus_test_presence', 'on') else none }}
+      - name: "horus target 2 x"
+        unique_id: horus_test_target_2_x
+        unit_of_measurement: "mm"
+        state_class: measurement
+        state: >-
+          {{ (2200 + range(-250, 250) | random) if is_state('input_boolean.horus_test_presence', 'on') else none }}
+      - name: "horus target 2 y"
+        unique_id: horus_test_target_2_y
+        unit_of_measurement: "mm"
+        state_class: measurement
+        state: >-
+          {{ (2900 + range(-250, 250) | random) if is_state('input_boolean.horus_test_presence', 'on') else none }}

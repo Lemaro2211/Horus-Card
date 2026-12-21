@@ -23,8 +23,24 @@ import {
 } from "./charts";
 import type { HassEntity, HomeAssistant, HorusCardConfig, LedState } from "./types";
 import { buildYaml, codeFromEvent, codeFromSummary, isComplete, sendCall, type IrCode } from "./ir";
+import { espHsvHex } from "./espcolor";
+import {
+  cacheKey,
+  getCached,
+  heatmapImage,
+  loadHeatmap,
+  resolveRange,
+  setCached,
+  RANGE_MS,
+  X_MIN,
+  X_MAX,
+  Y_MAX,
+  type Heatmap,
+  type RangeKind,
+  type RangeSpec,
+} from "./heatmap";
 
-const VERSION = "0.2.0";
+const VERSION = "0.3.0";
 
 // ---- radar geometry (SVG units). LD2450: ±60°, 6 m. ----
 const RADAR_W = 520;
@@ -57,6 +73,9 @@ const ICON = {
   volume:
     "M14,3.23V5.29C16.89,6.15 19,8.83 19,12C19,15.17 16.89,17.84 14,18.7V20.77C18,19.86 21,16.28 21,12C21,7.72 18,4.14 14,3.23M16.5,12C16.5,10.23 15.5,8.71 14,7.97V16C15.5,15.29 16.5,13.76 16.5,12M3,9V15H7L12,20V4L7,9H3Z",
   back: "M20,11V13H8L13.5,18.5L12.08,19.92L4.16,12L12.08,4.08L13.5,5.5L8,11H20Z",
+  ok: "M12 2C6.5 2 2 6.5 2 12S6.5 22 12 22 22 17.5 22 12 17.5 2 12 2M10 17L5 12L6.41 10.59L10 14.17L17.59 6.58L19 8L10 17Z",
+  alert: "M13,14H11V10H13M13,18H11V16H13M1,21H23L12,2L1,21Z",
+  alertOctagon: "M13,13H11V7H13M13,17H11V15H13M15.73,3H8.27L3,8.27V15.73L8.27,21H15.73L21,15.73V8.27L15.73,3Z",
 };
 
 function icon(path: string, size = 20, cls = "icon"): TemplateResult {
@@ -147,7 +166,9 @@ interface Drag {
   orig: Zone;
 }
 
-type Tab = "sensors" | "radar" | "ir";
+type Tab = "sensors" | "radar" | "ir" | "led";
+type AirLevel = "good" | "medium" | "bad";
+const HEAT_RGB: [number, number, number] = [255, 90, 54];
 
 export class HorusCard extends LitElement {
   static override styles = styles;
@@ -167,6 +188,15 @@ export class HorusCard extends LitElement {
     _irName: { state: true },
     _irYaml: { state: true },
     _irNote: { state: true },
+    _airOn: { state: true },
+    _heatOn: { state: true },
+    _heatRange: { state: true },
+    _heat: { state: true },
+    _heatProgress: { state: true },
+    _customFrom: { state: true },
+    _customTo: { state: true },
+    _ledDraft: { state: true },
+    _previewMode: { state: true },
   };
 
   hass?: HomeAssistant;
@@ -191,11 +221,54 @@ export class HorusCard extends LitElement {
   private _irUnsub?: Promise<() => void>;
   private _irSubscribed = false;
   private _irEventsFailed = false;
+  // air quality
+  private _airOn = true;
+  // heatmap
+  private _heatOn = true;
+  private _heatRange: RangeSpec = { kind: "24h" };
+  private _heat: Heatmap | null = null;
+  private _heatImg = "";
+  private _heatKey = "";
+  private _heatProgress: number | null = null;
+  private _heatToken = 0;
+  private _heatError = false;
+  private _customFrom = "";
+  private _customTo = "";
+  // LED tab: values being changed, shown before Home Assistant confirms them
+  private _ledDraft: Record<string, { value: string | number; until: number }> = {};
+  private _previewMode: "live" | "idle" | "volume" = "live";
+  private _previewUntil = 0;
 
   // ------------------------------------------------------------------ setup
   setConfig(config: HorusCardConfig): void {
     if (!config) throw new Error("Invalid configuration");
-    this._config = { device: "horus", view: "main", show_media: true, co2_warning: 1000, zones: [], ...config };
+    this._config = {
+      device: "horus",
+      view: "main",
+      show_media: true,
+      co2_warning: 1000,
+      co2_alert: 1500,
+      voc_warning: 150,
+      voc_alert: 250,
+      recorder_days: 10,
+      heatmap_range: "24h",
+      zones: [],
+      ...config,
+    };
+    // Per-browser choices (toggles on the tabs) win over the config defaults
+    const air = this._load("air_quality");
+    this._airOn = air !== null ? air === "1" : this._config.air_quality !== false;
+    const heat = this._load("heatmap");
+    this._heatOn = heat !== null ? heat === "1" : this._config.heatmap !== false;
+    let range: RangeSpec = { kind: this._config.heatmap_range || "24h" };
+    try {
+      const saved = JSON.parse(this._load("heatmap_range") || "null");
+      if (saved && saved.kind) range = saved;
+    } catch {
+      // ignore broken values
+    }
+    this._heatRange = range;
+    if (this._config.view === "led") this._tab = "led";
     if (this._config.view === "radar") this._tab = "radar";
     if (this._config.view === "sensors") this._tab = "sensors";
     if (this._config.view === "ir") this._tab = "ir";
@@ -239,6 +312,7 @@ export class HorusCard extends LitElement {
   protected override updated(): void {
     if (this._view() === "sensors") this._maybeLoadHistory();
     if (this._view() === "ir") this._subscribeIr();
+    if (this._view() === "radar") this._maybeLoadHeatmap();
   }
 
   // --------------------------------------------------------------- helpers
@@ -430,7 +504,7 @@ export class HorusCard extends LitElement {
         <div class="grid4">
           ${this._tile(this._t("temp_short"), this._fmt(this._val(this._id("sensor", "temperature")), 1, "°C"))}
           ${this._tile(this._t("humidity"), this._fmt(this._val(this._id("sensor", "humidity")), 0, "%"))}
-          ${this._tile(this._t("co2"), this._fmt(co2), co2 !== null && co2 >= this._config.co2_warning! ? "warn" : "")}
+          ${this._co2Tile(co2, false)}
           ${this._tile(this._t("light"), this._fmt(lux, 0, "lx"), lux !== null && lux > 0 ? "lux" : "")}
         </div>
         <div class="tile row">
@@ -547,8 +621,18 @@ export class HorusCard extends LitElement {
           ? html`<button role="tab" aria-selected=${tab === "ir"} class=${tab === "ir" ? "on" : ""}
               @click=${() => (this._tab = "ir")}>${this._t("tab_ir")}</button>`
           : nothing}
+        ${this._config.show_led !== false
+          ? html`<button role="tab" aria-selected=${tab === "led"} class=${tab === "led" ? "on" : ""}
+              @click=${() => (this._tab = "led")}>${this._t("tab_led")}</button>`
+          : nothing}
       </div>
-      ${tab === "sensors" ? this._renderSensors() : tab === "radar" ? this._renderRadar() : this._renderIr()}
+      ${tab === "sensors"
+        ? this._renderSensors()
+        : tab === "radar"
+          ? this._renderRadar()
+          : tab === "ir"
+            ? this._renderIr()
+            : this._renderLed()}
     `;
   }
 
@@ -573,15 +657,25 @@ export class HorusCard extends LitElement {
     const voc = this._val(this._id("sensor", "voc_index"));
     const nox = this._val(this._id("sensor", "nox_index"));
     const lux = this._val(this._id("sensor", "illuminance"));
-    const vocCls = voc === null ? "" : voc > 250 ? "bad" : voc > 150 ? "warn" : "good";
+    const vocCls = voc === null ? "" : voc > this._config.voc_alert! ? "bad" : voc > this._config.voc_warning! ? "warn" : "good";
+    const air = this._airLevel();
     const noxCls = nox === null ? "" : nox > 150 ? "bad" : nox > 20 ? "warn" : "good";
     return html`
+      ${this._config.show_air_quality !== false
+        ? html`<div class="row wrap">
+            ${this._toggle(this._t("air_quality"), this._airOn, () => {
+              this._airOn = !this._airOn;
+              this._save("air_quality", this._airOn ? "1" : "0");
+            })}
+            ${this._airOn && air ? this._airPill(air, true) : nothing}
+          </div>`
+        : nothing}
       <div class="grid4">
         ${this._tile(this._t("temperature"), this._fmt(this._val(this._id("sensor", "temperature")), 1, "°C"))}
         ${this._tile(this._t("humidity"), this._fmt(this._val(this._id("sensor", "humidity")), 0, "%"))}
         ${this._tile(this._t("pressure"), this._fmt(this._val(this._id("sensor", "pressure")), 0, "hPa"))}
         ${this._tile(this._t("light"), this._fmt(lux, 0, "lx"), lux ? "lux" : "")}
-        ${this._tile(this._t("co2"), this._fmt(co2, 0, "ppm"), co2 !== null && co2 >= this._config.co2_warning! ? "warn" : "")}
+        ${this._co2Tile(co2, true)}
         ${this._tile(this._t("voc"), this._fmt(voc), vocCls)}
         ${this._tile(this._t("nox"), this._fmt(nox), noxCls)}
         ${this._tile(this._t("knock"), this._knockText(), "accent")}
@@ -642,10 +736,15 @@ export class HorusCard extends LitElement {
 
     const tS = autoScale(temp, 2);
     const hS = autoScale(hum, 10);
-    const cS: Scale = { min: 400, max: Math.max(warn * 1.4, ...co2.map((p) => p.v * 1.1)) };
+    const cS: Scale = {
+      min: 400,
+      max: Math.max(warn * 1.4, this._airActive() ? this._config.co2_alert! * 1.15 : 0, ...co2.map((p) => p.v * 1.1)),
+    };
     const vS: Scale = { min: 0, max: Math.max(250, ...voc.map((p) => p.v * 1.1)) };
     const lS: Scale = { min: 1, max: Math.max(1000, ...lux.map((p) => p.v * 1.2)), log: true };
     const warnY = yFor(warn, cS, CH);
+    const alertY = yFor(this._config.co2_alert!, cS, CH);
+    const bands = this._airActive();
 
     const LH = 58; // light area height, presence strip below
     const presence = onRanges(h.raw[this._id("binary_sensor", "presence")], h.start, h.end);
@@ -687,7 +786,12 @@ export class HorusCard extends LitElement {
         </div>
         <div style="position:relative">
           ${chart(
-            svg`<rect x="0" y="0" width=${CW} height=${warnY} fill="var(--hc-warn)" fill-opacity="0.12" />
+            svg`${bands
+                ? svg`<rect x="0" y=${alertY} width=${CW} height=${Math.max(0, warnY - alertY)} fill="var(--hc-warn)"
+                      fill-opacity="0.14" />
+                    <rect x="0" y="0" width=${CW} height=${alertY} fill="var(--hc-red)" fill-opacity="0.14" />
+                    <line x1="0" x2=${CW} y1=${alertY} y2=${alertY} stroke="var(--hc-red)" stroke-dasharray="4 4" />`
+                : svg`<rect x="0" y="0" width=${CW} height=${warnY} fill="var(--hc-warn)" fill-opacity="0.12" />`}
               <line x1="0" x2=${CW} y1=${warnY} y2=${warnY} stroke="var(--hc-warn)" stroke-dasharray="4 4" />
               <path d=${areaPath(co2, h.start, h.end, cS, CW, CH)} fill="#66bb6a" fill-opacity="0.22"
                 stroke="#66bb6a" stroke-width="2" />
@@ -863,6 +967,443 @@ export class HorusCard extends LitElement {
               .value=${this._irYaml}></textarea>
             <div class="row"><button class="btn" @click=${this._irCopy}>${this._t("ir_copy")}</button></div>
           `
+        : nothing}
+    `;
+  }
+
+  // ---- per-browser settings ----
+  private _storeKey(key: string) {
+    return `horus-card:${this._config.device}:${key}`;
+  }
+  private _load(key: string): string | null {
+    try {
+      return window.localStorage.getItem(this._storeKey(key));
+    } catch {
+      return null;
+    }
+  }
+  private _save(key: string, value: string) {
+    try {
+      window.localStorage.setItem(this._storeKey(key), value);
+    } catch {
+      // private mode etc.: the choice just isn't remembered
+    }
+  }
+
+  /** On/off switch row, touch sized */
+  private _toggle(label: string, on: boolean, onClick: () => void, disabled = false, hint = "") {
+    return html`<button class="toggle" role="switch" aria-checked=${on ? "true" : "false"} ?disabled=${disabled}
+      @click=${onClick}>
+      <span class="knob ${on ? "on" : ""}"></span>
+      <span class="toggle-text">${label}${hint ? html`<span class="small">${hint}</span>` : nothing}</span>
+    </button>`;
+  }
+
+  // ---- air quality (#3) ----
+  private _airActive(): boolean {
+    return this._config.show_air_quality !== false && this._airOn;
+  }
+
+  /** Worst of CO2 and VOC; null if both are unavailable */
+  private _airLevel(): AirLevel | null {
+    const co2 = this._val(this._id("sensor", "co2"));
+    const voc = this._val(this._id("sensor", "voc_index"));
+    if (co2 === null && voc === null) return null;
+    const rank = { good: 0, medium: 1, bad: 2 } as const;
+    const c: AirLevel =
+      co2 === null ? "good" : co2 >= this._config.co2_alert! ? "bad" : co2 >= this._config.co2_warning! ? "medium" : "good";
+    const v: AirLevel =
+      voc === null ? "good" : voc > this._config.voc_alert! ? "bad" : voc > this._config.voc_warning! ? "medium" : "good";
+    return rank[c] >= rank[v] ? c : v;
+  }
+
+  private _airIcon(level: AirLevel) {
+    return icon(level === "good" ? ICON.ok : level === "medium" ? ICON.alert : ICON.alertOctagon, 16);
+  }
+
+  private _airPill(level: AirLevel, long: boolean) {
+    const text = long
+      ? this._t(level === "good" ? "air_good" : level === "medium" ? "air_medium" : "air_bad")
+      : this._t(level === "good" ? "air_short_good" : level === "medium" ? "air_short_medium" : "air_short_bad");
+    return html`<span class="air-pill air-${level}" role="status">${this._airIcon(level)}${text}</span>`;
+  }
+
+  private _co2Tile(co2: number | null, withUnit: boolean) {
+    const value = this._fmt(co2, 0, withUnit ? "ppm" : "");
+    if (!this._airActive()) {
+      return this._tile(this._t("co2"), value, co2 !== null && co2 >= this._config.co2_warning! ? "warn" : "");
+    }
+    const level = this._airLevel();
+    const co2Level: AirLevel | null =
+      co2 === null ? null : co2 >= this._config.co2_alert! ? "bad" : co2 >= this._config.co2_warning! ? "medium" : "good";
+    const cls = co2Level === "bad" ? "bad" : co2Level === "medium" ? "warn" : "";
+    // On the main card the overall air level sits in the CO2 tile; the Sensors tab has the big pill
+    return html`<div class="tile">
+      <div class="lbl">${this._t("co2")}</div>
+      <div class="val ${cls}">${value}</div>
+      ${!withUnit && level ? html`<div class="air-line air-${level}">${this._airIcon(level)}${this._t(
+        level === "good" ? "air_short_good" : level === "medium" ? "air_short_medium" : "air_short_bad",
+      )}</div>` : nothing}
+    </div>`;
+  }
+
+  // ---- LED tab (#2) ----
+  /** Entity value, or the value just set in the card until Home Assistant confirms it */
+  private _ledValue(id: string): string | undefined {
+    const st = this._st(id);
+    const d = this._ledDraft[id];
+    if (d) {
+      if (st && String(st.state) === String(d.value)) delete this._ledDraft[id];
+      else if (Date.now() < d.until) return String(d.value);
+      else delete this._ledDraft[id];
+    }
+    return st?.state;
+  }
+  private _ledNum(id: string, fallback = 0): number {
+    const v = parseFloat(this._ledValue(id) ?? "");
+    return isNaN(v) ? fallback : v;
+  }
+  private _ledSet(id: string, value: string | number, mode: "idle" | "volume" = "idle") {
+    this._ledDraft = { ...this._ledDraft, [id]: { value, until: Date.now() + 5000 } };
+    this._previewMode = mode;
+    this._previewUntil = Date.now() + 5000;
+  }
+  private async _setNumber(id: string, value: number) {
+    this._ledSet(id, value, id.endsWith("volume_color") ? "volume" : "idle");
+    await this.hass!.callService("number", "set_value", { entity_id: id, value });
+  }
+
+  /** Colour wheel: hue around, saturation outwards (or a ring for hue only). Written on release. */
+  private _wheel(hueId: string, satId: string | null, disabled: boolean) {
+    const hue = this._ledNum(hueId);
+    const sat = satId ? this._ledNum(satId, 255) : 255;
+    const stops = Array.from({ length: 33 }, (_, i) => espHsvHex((i * 8) % 256, 255)).join(",");
+    const angle = (hue / 256) * 2 * Math.PI;
+    const r = satId ? sat / 255 : 0.84; // ring: handle in the middle of the ring
+    const hx = 50 + Math.sin(angle) * r * 50;
+    const hy = 50 - Math.cos(angle) * r * 50;
+    const pick = (ev: PointerEvent, write: boolean) => {
+      const el = ev.currentTarget as HTMLElement;
+      const b = el.getBoundingClientRect();
+      const dx = ev.clientX - (b.left + b.width / 2);
+      const dy = ev.clientY - (b.top + b.height / 2);
+      let a = (Math.atan2(dx, -dy) * 180) / Math.PI;
+      if (a < 0) a += 360;
+      const h = Math.round((a / 360) * 256) % 256;
+      const s = Math.round(Math.min(1, Math.hypot(dx, dy) / (b.width / 2)) * 255);
+      const mode = hueId.endsWith("volume_color") ? "volume" : "idle";
+      this._ledSet(hueId, h, mode);
+      if (satId) this._ledSet(satId, s, mode);
+      if (write) {
+        this.hass!.callService("number", "set_value", { entity_id: hueId, value: h });
+        if (satId) this.hass!.callService("number", "set_value", { entity_id: satId, value: s });
+      }
+    };
+    return html`<div class="wheel-wrap ${disabled ? "disabled" : ""}" role="img" aria-label=${this._t("hue")}
+      @pointerdown=${(e: PointerEvent) => {
+        if (disabled) return;
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        pick(e, false);
+      }}
+      @pointermove=${(e: PointerEvent) => {
+        if (!disabled && (e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) pick(e, false);
+      }}
+      @pointerup=${(e: PointerEvent) => !disabled && pick(e, true)}>
+      <div class="wheel ${satId ? "" : "ring"}" style="--stops:${stops}"></div>
+      <span class="wheel-handle" style="left:${hx}%;top:${hy}%;background:${espHsvHex(hue, sat)}"></span>
+    </div>`;
+  }
+
+  /** Slider for a number entity, min/max/step from the entity. Preview on move, written on release. */
+  private _slider(id: string, label: string, disabled = false, hint = "") {
+    const st = this._st(id);
+    if (!st) return nothing;
+    const min = Number(st.attributes.min ?? 0);
+    const max = Number(st.attributes.max ?? 100);
+    const step = Number(st.attributes.step ?? 1);
+    const unit = st.attributes.unit_of_measurement ?? "";
+    const v = this._ledNum(id, min);
+    return html`<label class="slider ${disabled ? "disabled" : ""}">
+      <span class="row"><span class="grow">${label}</span><span class="lbl">${this._fmt(v)}${unit ? ` ${unit}` : ""}</span></span>
+      <input type="range" min=${min} max=${max} step=${step} .value=${String(v)} ?disabled=${disabled}
+        @input=${(e: Event) => this._ledSet(id, Number((e.target as HTMLInputElement).value), id.endsWith("volume_color") ? "volume" : "idle")}
+        @change=${(e: Event) => this._setNumber(id, Number((e.target as HTMLInputElement).value))} />
+      ${hint ? html`<span class="small">${hint}</span>` : nothing}
+    </label>`;
+  }
+
+  private _switchEntity(id: string, label: string, hint = "") {
+    const st = this._st(id);
+    if (!st) return nothing;
+    const on = this._ledValue(id) === "on";
+    return this._toggle(
+      label,
+      on,
+      () => {
+        this._ledSet(id, on ? "off" : "on");
+        this.hass!.callService("switch", on ? "turn_off" : "turn_on", { entity_id: id });
+      },
+      st.state === "unavailable",
+      hint,
+    );
+  }
+
+  /** 16 dots like the real ring. Shows the live state, or the idle effect / volume bar while editing. */
+  private _preview(led: LedLook) {
+    const n = 16;
+    const effectId = this._id("select", "led_effect");
+    const effect = this._ledValue(effectId) || "";
+    const night = this._ledValue(this._id("switch", "night_mode")) === "on";
+    let bright = this._ledNum(this._id("number", "led_effect_brightness"), 50) / 100;
+    if (night) bright = Math.min(bright, this._ledNum(this._id("number", "night_brightness"), 10) / 100);
+    if (this._previewMode !== "live" && Date.now() > this._previewUntil) this._previewMode = "live";
+    let mode = this._previewMode;
+    if (mode === "live" && (led.state === "idle" || led.state === "off" || led.state === "night")) mode = "idle";
+
+    let colors: string[] = Array(n).fill("var(--hc-line)");
+    let anim = "";
+    let opacity = 1;
+    if (mode === "volume") {
+      const c = espHsvHex(this._ledNum(this._id("number", "volume_color")), 255);
+      colors = colors.map((d, i) => (i < 10 ? c : d));
+    } else if (mode === "idle") {
+      const off = effect === "Off" || led.state === "off" || led.state === "night";
+      opacity = 0.25 + 0.75 * bright;
+      if (!off || this._previewMode === "idle") {
+        const rainbow = Array.from({ length: n }, (_, i) => espHsvHex((i * 256) / n, 255));
+        switch (effect) {
+          case "Off":
+            break;
+          case "Solid":
+            colors.fill(
+              espHsvHex(this._ledNum(this._id("number", "solid_color"), 20), this._ledNum(this._id("number", "solid_saturation"), 255)),
+            );
+            break;
+          case "Color fade":
+            colors.fill("#ff0000");
+            anim = "pv-fade";
+            break;
+          case "Breathing":
+            colors.fill("#ffb74d");
+            anim = "pv-pulse";
+            break;
+          case "Rotating gradient":
+            colors = rainbow;
+            anim = "pv-spin";
+            break;
+          case "Level meter":
+            colors = colors.map((d, i) => (i < 9 ? rainbow[Math.floor(i / 2)] : d));
+            anim = "pv-pulse";
+            break;
+          default:
+            colors = rainbow;
+            anim = "pv-pulse";
+        }
+      }
+    } else {
+      // live status (listening, timer, ...)
+      if (led.cls.includes("rainbow")) colors = Array.from({ length: n }, (_, i) => espHsvHex((i * 256) / n, 255));
+      else colors.fill(led.color);
+      if (led.cls.includes("scan")) colors = colors.map((c, i) => (i < 4 ? c : "var(--hc-line)"));
+      anim = led.cls.includes("spin") ? "pv-spin" : led.cls.includes("pulse") ? "pv-pulse" : led.cls.includes("blink") ? "pv-blink" : "";
+    }
+    const dots = colors.map((c, i) => {
+      const a = (i / n) * 2 * Math.PI;
+      return svg`<circle cx=${60 + Math.sin(a) * 46} cy=${60 - Math.cos(a) * 46} r="7.5" fill=${c}></circle>`;
+    });
+    return html`<svg class="preview" viewBox="0 0 120 120" role="img" aria-label=${this._t("led_preview")}>
+      <circle cx="60" cy="60" r="56" fill="var(--hc-tile)"></circle>
+      <g class=${anim} style="opacity:${opacity};--hc-speed:${led.speed || "3s"}">${dots}</g>
+    </svg>`;
+  }
+
+  private _renderLed() {
+    const led = this._led();
+    const effectId = this._id("select", "led_effect");
+    const effectEnt = this._st(effectId);
+    const effect = this._ledValue(effectId) || "";
+    const nightOn = this._ledValue(this._id("switch", "night_mode")) === "on";
+    const nightPct = this._ledNum(this._id("number", "night_brightness"), 10);
+    const hasSolid = !!this._st(this._id("number", "solid_color"));
+    const hasVolume = !!this._st(this._id("number", "volume_color"));
+    const satId = this._st(this._id("number", "solid_saturation")) ? this._id("number", "solid_saturation") : null;
+    return html`
+      <div class="led-top">
+        ${this._preview(led)}
+        <div class="grow">
+          <div class="lbl">${this._t("led_preview")}</div>
+          <div class="text">${this._previewMode === "live" ? led.label : `${this._t("led_effect")}: ${effect}`}</div>
+        </div>
+      </div>
+      ${effectEnt
+        ? html`<div class="section-title">${this._t("led_effect")}</div>
+            <div class="chips" role="radiogroup" aria-label=${this._t("led_effect")}>
+              ${((effectEnt.attributes.options as string[]) || []).map(
+                (o) => html`<button class="chip ${o === effect ? "on" : ""}" role="radio" aria-checked=${o === effect}
+                  @click=${() => {
+                    this._ledSet(effectId, o);
+                    this.hass!.callService("select", "select_option", { entity_id: effectId, option: o });
+                  }}>${o}</button>`,
+              )}
+            </div>`
+        : nothing}
+      <div class="wheels">
+        ${hasSolid
+          ? html`<div class="wheel-box">
+              <div class="section-title">${this._t("solid_color")}</div>
+              ${this._wheel(this._id("number", "solid_color"), satId, effect !== "Solid")}
+              ${effect !== "Solid" ? html`<div class="small">${this._t("solid_hint")}</div>` : nothing}
+              ${this._slider(this._id("number", "solid_color"), this._t("hue"), effect !== "Solid")}
+              ${satId ? this._slider(satId, this._t("saturation"), effect !== "Solid") : nothing}
+            </div>`
+          : nothing}
+        ${hasVolume
+          ? html`<div class="wheel-box">
+              <div class="section-title">${this._t("volume_color")}</div>
+              ${this._wheel(this._id("number", "volume_color"), null, false)}
+              ${this._slider(this._id("number", "volume_color"), this._t("hue"))}
+            </div>`
+          : nothing}
+      </div>
+      ${this._slider(
+        this._id("number", "led_effect_brightness"),
+        this._t("effect_brightness"),
+        nightOn,
+        nightOn ? this._t("night_limits", { n: this._fmt(nightPct) }) : "",
+      )}
+      ${this._slider(this._id("number", "night_brightness"), this._t("night_brightness"))}
+      <div class="toggles">
+        ${this._switchEntity(this._id("switch", "night_mode"), this._t("night_mode"))}
+        ${this._switchEntity(this._id("switch", "idle_effects_in_night_mode"), this._t("night_idle"))}
+        ${this._switchEntity(this._id("switch", "auto_brightness"), this._t("auto_brightness"))}
+        ${this._switchEntity(this._id("switch", "auto_night_mode"), this._t("auto_night"))}
+        ${this._switchEntity(
+          this._id("switch", "idle_leds_only_when_someone_is_here"),
+          this._t("idle_presence"),
+          this._t("idle_presence_hint"),
+        )}
+      </div>
+    `;
+  }
+
+  // ---- radar heatmap (#5) ----
+  private _heatAvailable(): boolean {
+    return this._config.show_heatmap !== false;
+  }
+
+  private _rangeAllowed(kind: RangeKind): boolean {
+    if (kind === "custom") return true;
+    return RANGE_MS[kind] <= this._config.recorder_days! * 24 * 3600e3;
+  }
+
+  private _setRange(r: RangeSpec) {
+    this._heatRange = r;
+    this._save("heatmap_range", JSON.stringify(r));
+  }
+
+  private _maybeLoadHeatmap() {
+    if (!this._heatAvailable() || !this._heatOn || !this.hass) return;
+    const key = cacheKey(this._config.device!, this._heatRange);
+    const live = this._heatRange.kind !== "custom";
+    const cached = getCached(key);
+    const fresh = cached && (!live || Date.now() - cached.computed < 5 * 60e3);
+    if (fresh) {
+      if (this._heatKey !== key || this._heat !== cached) {
+        this._heat = cached!;
+        this._heatKey = key;
+        this._heatImg = heatmapImage(cached!, HEAT_RGB, !!this._config.mirror_x);
+        this._heatError = false;
+      }
+      return;
+    }
+    if (this._heatProgress !== null && this._heatKey === key) return; // already loading
+    if (this._heatError && this._heatKey === key && this._tick % 60 !== 0) return;
+    const token = ++this._heatToken;
+    this._heatKey = key;
+    this._heatProgress = 0;
+    if (!cached) {
+      this._heat = null;
+      this._heatImg = "";
+    }
+    const { start, end } = resolveRange(this._heatRange);
+    loadHeatmap(
+      this.hass,
+      this._config.device!,
+      start,
+      end,
+      (f) => token === this._heatToken && (this._heatProgress = f),
+      () => token !== this._heatToken,
+    )
+      .then((h) => {
+        if (!h || token !== this._heatToken) return;
+        setCached(key, h);
+        this._heat = h;
+        this._heatImg = heatmapImage(h, HEAT_RGB, !!this._config.mirror_x);
+        this._heatError = false;
+      })
+      .catch((e) => {
+        console.warn("horus-card: heatmap", e);
+        if (token === this._heatToken) this._heatError = true;
+      })
+      .finally(() => {
+        if (token === this._heatToken) this._heatProgress = null;
+      });
+  }
+
+  private _heatLayer() {
+    if (!this._heatAvailable() || !this._heatOn || !this._heatImg) return nothing;
+    const x = OX + X_MIN * PX;
+    const w = (X_MAX - X_MIN) * PX;
+    const y = OY - Y_MAX * PX;
+    return svg`<image href=${this._heatImg} x=${x} y=${y} width=${w} height=${Y_MAX * PX} preserveAspectRatio="none"
+      clip-path="url(#hc-fan)" style="pointer-events:none"></image>`;
+  }
+
+  private _heatControls() {
+    if (!this._heatAvailable() || !this._heatOn) return nothing;
+    const kinds: RangeKind[] = ["1h", "24h", "7d", "30d", "custom"];
+    const tooLong = kinds.some((k) => !this._rangeAllowed(k));
+    const toLocal = (ms: number) => {
+      const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60000);
+      return d.toISOString().slice(0, 16);
+    };
+    const h = this._heat;
+    return html`
+      <div class="chips" role="radiogroup" aria-label=${this._t("heatmap")}>
+        ${kinds.map(
+          (k) => html`<button class="chip ${this._heatRange.kind === k ? "on" : ""}" role="radio"
+            aria-checked=${this._heatRange.kind === k} ?disabled=${!this._rangeAllowed(k)}
+            title=${this._rangeAllowed(k) ? "" : this._t("range_too_long", { n: this._config.recorder_days! })}
+            @click=${() => {
+              if (k === "custom") {
+                const now = Date.now();
+                this._customFrom = this._customFrom || toLocal(now - 24 * 3600e3);
+                this._customTo = this._customTo || toLocal(now);
+                this._setRange({ kind: "custom", start: Date.parse(this._customFrom), end: Date.parse(this._customTo) });
+              } else this._setRange({ kind: k });
+            }}>${this._t(`range_${k}` as TextKey)}</button>`,
+        )}
+        <span class="legend heat-legend"><span class="small">${this._t("heat_less")}</span><span class="heat-bar"></span
+          ><span class="small">${this._t("heat_more")}</span></span>
+      </div>
+      ${tooLong ? html`<div class="small">${this._t("range_too_long", { n: this._config.recorder_days! })}</div>` : nothing}
+      ${this._heatRange.kind === "custom"
+        ? html`<div class="row wrap custom-range">
+            <label class="lbl">${this._t("range_from")}
+              <input class="field" type="datetime-local" .value=${this._customFrom || (this._heatRange.start ? toLocal(this._heatRange.start) : "")}
+                @change=${(e: Event) => (this._customFrom = (e.target as HTMLInputElement).value)} /></label>
+            <label class="lbl">${this._t("range_to")}
+              <input class="field" type="datetime-local" .value=${this._customTo || (this._heatRange.end ? toLocal(this._heatRange.end) : "")}
+                @change=${(e: Event) => (this._customTo = (e.target as HTMLInputElement).value)} /></label>
+            <button class="btn" @click=${() => {
+              const start = Date.parse(this._customFrom);
+              const end = Date.parse(this._customTo);
+              if (!isNaN(start) && !isNaN(end) && end > start) this._setRange({ kind: "custom", start, end });
+            }}>${this._t("apply")}</button>
+          </div>`
+        : nothing}
+      ${this._heatProgress === null && (this._heatError || (h && h.total === 0))
+        ? html`<div class="small">${this._t("heat_empty")}</div>`
         : nothing}
     `;
   }
@@ -1100,11 +1641,20 @@ export class HorusCard extends LitElement {
               )}
             </select>`
           : nothing}
+        ${this._heatAvailable()
+          ? this._toggle(this._t("heatmap"), this._heatOn, () => {
+              this._heatOn = !this._heatOn;
+              this._save("heatmap", this._heatOn ? "1" : "0");
+            })
+          : nothing}
         <div class="hint">${this._editing ? this._t("edit_hint") : ""}</div>
       </div>
+      ${this._heatControls()}
       <svg class="radar" viewBox="0 0 ${RADAR_W} ${RADAR_H}" @pointermove=${this._move} @pointerup=${this._up}
         @pointercancel=${this._up} @pointerdown=${() => (this._sel = this._editing ? this._sel : 0)}>
+        <defs><clipPath id="hc-fan"><path d="${arc(R_PX)} L${OX} ${OY} Z"></path></clipPath></defs>
         <path class="fan" d="${arc(R_PX)} L${OX} ${OY} Z"></path>
+        ${this._heatLayer()}
         <path class="grid" d=${arc(R_PX / 3)}></path>
         <path class="grid" d=${arc((R_PX * 2) / 3)}></path>
         <line class="grid" x1=${OX} y1=${OY} x2=${OX} y2=${OY - R_PX}></line>
@@ -1115,6 +1665,9 @@ export class HorusCard extends LitElement {
         )}
         <rect class="radar-dev" x=${OX - 11} y=${OY - 2} width="22" height="9" rx="2"></rect>
         <text class="radar-text" x=${OX + 18} y=${OY + 6}>HORUS</text>
+        ${this._heatOn && this._heatProgress !== null
+          ? svg`<text class="radar-text" x="12" y="22">${this._t("heat_loading", { p: Math.round(this._heatProgress * 100) })}</text>`
+          : nothing}
       </svg>
       ${sel?.active
         ? html`

@@ -34,7 +34,7 @@ export interface HorusCardConfig {
   device?: string;
   title?: string;
   /** main | sensors | radar */
-  view?: "main" | "sensors" | "radar" | "ir";
+  view?: "main" | "sensors" | "radar" | "ir" | "led";
   /** Media player for the media section, e.g. the Music Assistant player */
   media_player?: string;
   /** Hide the media section on the main card */
@@ -51,6 +51,25 @@ export interface HorusCardConfig {
   show_ir?: boolean;
   /** CO2 level from which the value is shown as a warning (ppm) */
   co2_warning?: number;
+  /** CO2 level from which the air quality is "bad" (ppm) */
+  co2_alert?: number;
+  /** VOC index above which the air quality is "medium" / "bad" */
+  voc_warning?: number;
+  voc_alert?: number;
+  /** Air quality indicator on by default (the toggle on the Sensors tab overrides it per browser) */
+  air_quality?: boolean;
+  /** false removes the air quality toggle and indicator */
+  show_air_quality?: boolean;
+  /** Hide the LED tab */
+  show_led?: boolean;
+  /** Radar heatmap on by default (the toggle overrides it per browser) */
+  heatmap?: boolean;
+  /** false removes the heatmap and its toggle */
+  show_heatmap?: boolean;
+  /** Default heatmap range: 1h, 24h, 7d or 30d */
+  heatmap_range?: "1h" | "24h" | "7d" | "30d";
+  /** Days the Home Assistant recorder keeps (purge_keep_days), limits the heatmap range */
+  recorder_days?: number;
 }
 
 /** What the LED ring shows, from sensor.<device>_led_state */

@@ -50,8 +50,8 @@
     ent("sensor.horus_temperature", 21.4, { unit_of_measurement: "°C" }),
     ent("sensor.horus_humidity", 48, { unit_of_measurement: "%" }),
     ent("sensor.horus_pressure", 1013.2),
-    ent("sensor.horus_co2", 920),
-    ent("sensor.horus_voc_index", 112),
+    ent("sensor.horus_co2", q.get("co2") ?? 920),
+    ent("sensor.horus_voc_index", q.get("voc") ?? 112),
     ent("sensor.horus_nox_index", 1),
     ent("sensor.horus_illuminance", 180),
     ent("sensor.horus_presence_target_count", 2),
@@ -60,9 +60,18 @@
     ent("sensor.horus_led_state", led),
     ent("sensor.horus_led_color", colors[led] || ""),
     ent("light.horus_led_ring", "on", { effect: "Listening" }),
-    ent("select.horus_led_effect", "Color fade", { options: ["Off", "Solid", "Color fade", "Breathing"] }),
+    ent("select.horus_led_effect", q.get("effect") || "Color fade", { options: ["Off", "Solid", "Color fade", "Breathing", "Rotating gradient", "Level meter", "Spectrum", "WLED"] }),
+    ent("number.horus_solid_color", 20, { min: 0, max: 255, step: 1 }),
+    ent("number.horus_solid_saturation", 255, { min: 0, max: 255, step: 1 }),
+    ent("number.horus_volume_color", 160, { min: 0, max: 255, step: 1 }),
+    ent("number.horus_led_effect_brightness", 50, { min: 5, max: 100, step: 5, unit_of_measurement: "%" }),
+    ent("number.horus_night_brightness", 10, { min: 0, max: 100, step: 1, unit_of_measurement: "%" }),
+    ent("switch.horus_auto_brightness", "on"),
+    ent("switch.horus_auto_night_mode", "on"),
+    ent("switch.horus_idle_leds_only_when_someone_is_here", "on"),
+    ent("switch.horus_idle_effects_in_night_mode", "off"),
     ent("select.horus_radar_zone_mode", "Filter", { options: ["Disabled", "Filter", "Exclude"] }),
-    ent("switch.horus_night_mode", "off"),
+    ent("switch.horus_night_mode", q.get("night") === "1" ? "on" : "off"),
     ent("switch.horus_ir_learn_mode", "off"),
     ent("sensor.horus_last_ir_code", "NEC addr=0x0004 cmd=0x0008"),
     ent("event.horus_knock", iso(now - 3 * 60000), { event_type: "double" }),
@@ -80,7 +89,7 @@
     ["x1", "y1", "x2", "y2"].forEach((k, i) => add(ent(`number.horus_zone_${n}_${k}`, v[i], { min: -4860, max: 4860 })));
 
   // 24 h of fake history in Home Assistant's compressed format
-  function history(ids) {
+  function history(ids, start_time, end_time) {
     const out = {};
     const start = now - 864e5;
     const series = (f, step = 600e3) => { const l = []; for (let t = start; t <= now; t += step) l.push({ s: String(f(t)), lu: t / 1000 }); return l; };
@@ -98,6 +107,29 @@
       "event.horus_knock": [now - 8 * 36e5, now - 2 * 36e5, now - 180e3].map((t) => ({ s: iso(t), lu: t / 1000 })),
     };
     ids.forEach((id) => map[id] && (out[id] = map[id]));
+    // Radar targets for the heatmap: a person on the sofa in the evening, one at the desk by day,
+    // short walks through the door. Values change every few seconds while someone moves.
+    const tIds = ids.filter((id) => /target_\d_[xy]$/.test(id));
+    if (tIds.length) {
+      const ws = Date.parse(start_time), we = Date.parse(end_time);
+      const rnd = (seed) => { const x = Math.sin(seed * 12.9898) * 43758.5453; return x - Math.floor(x); };
+      const spots = [[-2000, 3500, 18, 23], [2200, 2900, 9, 17], [0, 900, 7, 22]];
+      const series = { };
+      tIds.forEach((id) => (series[id] = [{ s: "unknown", lu: ws / 1000 }]));
+      for (let t = ws; t < we; t += 20000) {
+        const h = new Date(t).getHours();
+        spots.forEach(([sx, sy, h0, h1], k) => {
+          const n = k + 1, xi = `sensor.horus_target_${n}_x`, yi = `sensor.horus_target_${n}_y`;
+          if (!series[xi]) return;
+          const here = h >= h0 && h < h1 && (k < 2 || rnd(t / 1e5) > 0.85);
+          if (!here) { series[xi].push({ s: "unknown", lu: t / 1000 }); series[yi].push({ s: "unknown", lu: t / 1000 }); return; }
+          const j = rnd(t / 997 + k) - 0.5, j2 = rnd(t / 1013 + k * 7) - 0.5;
+          series[xi].push({ s: String(Math.round(sx + j * 700)), lu: t / 1000 });
+          series[yi].push({ s: String(Math.round(sy + j2 * 500)), lu: t / 1000 });
+        });
+      }
+      Object.assign(out, series);
+    }
     return out;
   }
 
@@ -110,6 +142,10 @@
     states, language: lang, locale: { language: lang }, themes: { darkMode: theme === "dark" },
     callService: async (domain, service, data) => {
       window.serviceCalls.push({ domain, service, data });
+      if (domain === "select" && service === "select_option") {
+        states[data.entity_id] = { ...states[data.entity_id], state: data.option };
+        setTimeout(() => cards.forEach((c) => (c.hass = { ...hass, states: { ...states } })), 200);
+      }
       if (domain === "switch") {
         const s = states[data.entity_id];
         states[data.entity_id] = { ...s, state: service === "turn_on" ? "on" : "off" };
@@ -123,7 +159,11 @@
     },
     connection: { subscribeEvents: async (cb, type) => { const l = { cb, type }; listeners.push(l);
       return () => listeners.splice(listeners.indexOf(l), 1); } },
-    callWS: async (msg) => (msg.type === "history/history_during_period" ? history(msg.entity_ids) : {}),
+    callWS: async (msg) => {
+      if (msg.type !== "history/history_during_period") return {};
+      await new Promise((r) => setTimeout(r, 60)); // like a real request
+      return history(msg.entity_ids, msg.start_time, msg.end_time);
+    },
   };
   window.hass = hass;
 
