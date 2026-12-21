@@ -85,6 +85,8 @@ export type LedState =
   | "replying"
   | "error"
   | "notification"
+  | "co2_warning"
+  | "co2_alert"
   | "color_picking"
   | "volume"
   | "offline";

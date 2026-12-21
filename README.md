@@ -33,6 +33,8 @@ A Home Assistant dashboard card for [HORUS](https://github.com/Lemaro2211/Projec
 | Ventilate soon | from `co2_warning` | above `voc_warning` |
 | Ventilate now | from `co2_alert` (1500 ppm) | above `voc_alert` (250) |
 
+If the firmware has the CO₂ warning on the ring (`number.horus_co2_warning` and `_co2_alert`), the card uses those thresholds instead of its own options, so the ring and the card always agree. Change them in the device settings or on the ring's entities.
+
 **Radar & zones tab:** top view of the LD2450 (±60°, 6 m) with the people it tracks. Tap *Edit zones*, then drag a zone to move it or drag its corners to resize it; it's written to ESPHome when you let go. The fields below show the exact values in mm and can be typed into. Up to three zones (the LD2450 limit).
 
 The **heatmap** underneath shows where people were over a time range: last hour, 24 hours, 7 days, 30 days or a custom range (remembered per browser). It's made from the recorder history of the target positions, weighted by how long someone stayed, so a sofa where people sit still for hours shows up strongly. It helps to place the zones where people really are. Ranges longer than the recorder keeps (10 days by default, see `recorder_days`) are greyed out. A loaded heatmap is kept for 5 minutes, so switching tabs doesn't reload it. Targets are anonymous: it shows where, not who.
@@ -95,8 +97,8 @@ media_player: media_player.horus_music_assistant
 | `show_ir` | `true` | `false` hides the IR tab |
 | `esphome_name` | `device` | ESPHome device name for the IR actions (`esphome.<name>_send_ir_nec`), if it differs from the entity prefix |
 | `show_led` | `true` | `false` hides the LED tab |
-| `co2_warning` | `1000` | CO₂ in ppm from which the air quality is *ventilate soon* (yellow) |
-| `co2_alert` | `1500` | CO₂ in ppm from which it is *ventilate now* (red) |
+| `co2_warning` | `1000` | CO₂ in ppm from which the air quality is *ventilate soon* (yellow). Only used if the firmware has no **CO2 warning** number. |
+| `co2_alert` | `1500` | CO₂ in ppm from which it is *ventilate now* (red). Only used if the firmware has no **CO2 alert** number. |
 | `voc_warning` | `150` | VOC index above which it is *ventilate soon* |
 | `voc_alert` | `250` | VOC index above which it is *ventilate now* |
 | `air_quality` | `true` | Air quality indicator on by default. The toggle on the Sensors tab overrides it per browser. |
@@ -115,7 +117,7 @@ All from the HORUS ESPHome device, with `horus` replaced by your `device`.
 | What | Entities |
 |---|---|
 | Climate | `sensor.horus_temperature`, `_humidity`, `_pressure` |
-| Air | `sensor.horus_co2`, `_voc_index`, `_nox_index` |
+| Air | `sensor.horus_co2`, `_voc_index`, `_nox_index`; thresholds `number.horus_co2_warning`, `_co2_alert` if present |
 | Light | `sensor.horus_illuminance` |
 | Presence | `binary_sensor.horus_presence`, `sensor.horus_presence_target_count` |
 | Radar targets | `sensor.horus_target_{1..3}_x`, `_y` |

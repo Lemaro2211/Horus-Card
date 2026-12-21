@@ -51,6 +51,8 @@ input_select:
       - replying
       - error
       - notification
+      - co2_warning
+      - co2_alert
       - color_picking
       - volume
     initial: idle
@@ -85,7 +87,8 @@ template:
           {% set s = states('sensor.horus_led_state') %}
           {% set fixed = {'muted': '#ff0000', 'timer': '#ff7300', 'no_connection': '#ff7300',
                           'listening': '#0066ff', 'thinking': '#0066ff', 'replying': '#00ff99',
-                          'error': '#ff0000', 'lamp': '#ffa64d', 'volume': '#00b0ff'} %}
+                          'error': '#ff0000', 'lamp': '#ffa64d', 'volume': '#00b0ff',
+                          'co2_warning': '#ffbf00', 'co2_alert': '#ff0000'} %}
           {% if s == 'notification' %}{{ states('input_text.horus_test_notification_color') }}
           {% else %}{{ fixed.get(s, '') }}{% endif %}
       - name: "horus temperature"
@@ -290,6 +293,25 @@ template:
         state: "1600"
         set_value: []
 
+      # CO2 warning thresholds (the card's air quality uses them)
+      - name: "horus co2 warning"
+        unique_id: horus_test_co2_warning
+        min: 600
+        max: 3000
+        step: 50
+        unit_of_measurement: "ppm"
+        optimistic: true
+        state: "1000"
+        set_value: []
+      - name: "horus co2 alert"
+        unique_id: horus_test_co2_alert
+        min: 800
+        max: 5000
+        step: 50
+        unit_of_measurement: "ppm"
+        optimistic: true
+        state: "1500"
+        set_value: []
       # LED tab
       - name: "horus solid color"
         unique_id: horus_test_solid_color

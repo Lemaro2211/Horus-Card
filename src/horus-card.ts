@@ -40,7 +40,7 @@ import {
   type RangeSpec,
 } from "./heatmap";
 
-const VERSION = "0.3.0";
+const VERSION = "0.3.1";
 
 // ---- radar geometry (SVG units). LD2450: ±60°, 6 m. ----
 const RADAR_W = 520;
@@ -126,6 +126,8 @@ const LED_DEFAULT_COLOR: Partial<Record<LedState, string>> = {
   replying: "#66bb6a",
   error: "#ef5350",
   notification: "#4ea1ff",
+  co2_warning: "#ffd166",
+  co2_alert: "#ef5350",
   lamp: "#ffa64d",
   volume: "#4ea1ff",
 };
@@ -395,6 +397,10 @@ export class HorusCard extends LitElement {
         return { state, label, color, cls: "ring-wave ring-spin", speed: "3s", glow: true };
       case "error":
         return { state, label, color, cls: "ring-blink", speed: "0.6s", glow: true };
+      case "co2_warning":
+        return { state, label, color, cls: "ring-pulse", speed: "4s", glow: true };
+      case "co2_alert":
+        return { state, label, color, cls: "ring-pulse", speed: "1.5s", glow: true };
       case "notification":
         return { state, label, color, cls: "ring-pulse", speed: "2s", glow: true };
       case "lamp":
@@ -732,18 +738,18 @@ export class HorusCard extends LitElement {
     const co2 = n("co2");
     const voc = n("voc_index");
     const lux = n("illuminance");
-    const warn = this._config.co2_warning!;
+    const warn = this._co2Warn();
 
     const tS = autoScale(temp, 2);
     const hS = autoScale(hum, 10);
     const cS: Scale = {
       min: 400,
-      max: Math.max(warn * 1.4, this._airActive() ? this._config.co2_alert! * 1.15 : 0, ...co2.map((p) => p.v * 1.1)),
+      max: Math.max(warn * 1.4, this._airActive() ? this._co2Alert() * 1.15 : 0, ...co2.map((p) => p.v * 1.1)),
     };
     const vS: Scale = { min: 0, max: Math.max(250, ...voc.map((p) => p.v * 1.1)) };
     const lS: Scale = { min: 1, max: Math.max(1000, ...lux.map((p) => p.v * 1.2)), log: true };
     const warnY = yFor(warn, cS, CH);
-    const alertY = yFor(this._config.co2_alert!, cS, CH);
+    const alertY = yFor(this._co2Alert(), cS, CH);
     const bands = this._airActive();
 
     const LH = 58; // light area height, presence strip below
@@ -1000,6 +1006,14 @@ export class HorusCard extends LitElement {
   }
 
   // ---- air quality (#3) ----
+  /** CO2 thresholds: from the firmware (number.<device>_co2_warning / _alert) if it has them, so the
+   * ring and the card agree; otherwise from the card options. */
+  private _co2Warn(): number {
+    return this._val(this._id("number", "co2_warning")) ?? this._config.co2_warning!;
+  }
+  private _co2Alert(): number {
+    return this._val(this._id("number", "co2_alert")) ?? this._config.co2_alert!;
+  }
   private _airActive(): boolean {
     return this._config.show_air_quality !== false && this._airOn;
   }
@@ -1011,7 +1025,7 @@ export class HorusCard extends LitElement {
     if (co2 === null && voc === null) return null;
     const rank = { good: 0, medium: 1, bad: 2 } as const;
     const c: AirLevel =
-      co2 === null ? "good" : co2 >= this._config.co2_alert! ? "bad" : co2 >= this._config.co2_warning! ? "medium" : "good";
+      co2 === null ? "good" : co2 >= this._co2Alert() ? "bad" : co2 >= this._co2Warn() ? "medium" : "good";
     const v: AirLevel =
       voc === null ? "good" : voc > this._config.voc_alert! ? "bad" : voc > this._config.voc_warning! ? "medium" : "good";
     return rank[c] >= rank[v] ? c : v;
@@ -1031,11 +1045,11 @@ export class HorusCard extends LitElement {
   private _co2Tile(co2: number | null, withUnit: boolean) {
     const value = this._fmt(co2, 0, withUnit ? "ppm" : "");
     if (!this._airActive()) {
-      return this._tile(this._t("co2"), value, co2 !== null && co2 >= this._config.co2_warning! ? "warn" : "");
+      return this._tile(this._t("co2"), value, co2 !== null && co2 >= this._co2Warn() ? "warn" : "");
     }
     const level = this._airLevel();
     const co2Level: AirLevel | null =
-      co2 === null ? null : co2 >= this._config.co2_alert! ? "bad" : co2 >= this._config.co2_warning! ? "medium" : "good";
+      co2 === null ? null : co2 >= this._co2Alert() ? "bad" : co2 >= this._co2Warn() ? "medium" : "good";
     const cls = co2Level === "bad" ? "bad" : co2Level === "medium" ? "warn" : "";
     // On the main card the overall air level sits in the CO2 tile; the Sensors tab has the big pill
     return html`<div class="tile">
